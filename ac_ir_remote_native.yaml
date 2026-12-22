@@ -1,0 +1,93 @@
+# Alternative: 100% native ESPHome (ESP-IDF, no Arduino library).
+# Use this if you do not want the Arduino framework, or if IRremoteESP8266
+# fails to build. Learning is done by remote_receiver/dump: raw and replay by
+# remote_transmitter.transmit_raw. A/C control uses ESPHome's built-in climate_ir.
+
+substitutions:
+  device_name: ac-ir-native
+  friendly_name: "空调红外控制器 (原生)"
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+
+esp32:
+  board: esp32-s3-devkitc-1
+  framework:
+    type: esp-idf
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+logger:
+  level: DEBUG
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "AC-IR-Native Fallback"
+    password: !secret wifi_ap_password
+
+captive_portal:
+
+api:
+  encryption:
+    key: !secret ac_ir_encryption_key
+
+ota:
+  - platform: esphome
+
+globals:
+  - id: learned_raw
+    type: std::vector<int>
+    restore_value: no
+
+# ESP32-S3 has 192 RX symbols in 48-symbol blocks.
+remote_receiver:
+  id: ir_rx
+  pin:
+    number: GPIO8
+    inverted: true
+    mode:
+      input: true
+      pullup: true
+  dump:
+    - raw
+  filter: 50us
+  idle: 10ms
+  rmt_symbols: 192          # 4 blocks of 48, enough for long A/C frames
+  on_raw:
+    then:
+      - lambda: |-
+          id(learned_raw) = x;
+          ESP_LOGD("ir_learn", "Captured %d timings", (int) x.size());
+
+remote_transmitter:
+  id: ir_tx
+  pin: GPIO4
+  carrier_duty_percent: 50%
+  non_blocking: true
+
+button:
+  - platform: template
+    name: "回放学到的红外码"
+    icon: "mdi:play"
+    on_press:
+      - remote_transmitter.transmit_raw:
+          transmitter_id: ir_tx
+          code: !lambda 'return id(learned_raw);'
+          carrier_frequency: 38000
+          repeat:
+            times: 1
+            wait_time: 40ms
+
+# Pick a built-in climate_ir platform that matches your unit.
+# Full list: https://esphome.io/components/climate/climate_ir/
+climate:
+  - platform: coolix
+    id: living_room_ac
+    name: "空调"
+    transmitter_id: ir_tx
+    receiver_id: ir_rx

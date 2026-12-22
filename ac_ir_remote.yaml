@@ -1,0 +1,143 @@
+substitutions:
+  device_name: ac-ir-esp32s3
+  friendly_name: "空调红外控制器"
+  # Local copy of the IRremoteESP8266 v2.9.0 source (unzipped from the ZIP).
+  # MUST be an absolute file:// URL. Change this if you move the project.
+  ir_library_path: "file:///C:/Users/27215/WorkBuddy/2026-12-21-18-39-03/vendor/IRremoteESP8266-master"
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+  comment: "ESP32-S3-WROOM-1-N16R8 + IRremoteESP8266 A/C controller"
+  # ESPHome >= 2026.2 disables Arduino libraries by default, so declare it explicitly.
+  # Offline build: use the source tree already on disk (no GitHub download).
+  libraries:
+    - IRremoteESP8266=${ir_library_path}
+
+esp32:
+  board: esp32-s3-devkitc-1
+  framework:
+    # IRremoteESP8266 is an Arduino library. Since ESPHome 2026.1 ESP-IDF is the
+    # default for ESP32, so the Arduino framework MUST be selected explicitly.
+    type: arduino
+
+# N16R8 = 16 MB Flash + 8 MB Octal PSRAM. ESP32-S3 has no PSRAM default.
+psram:
+  mode: octal
+  speed: 80MHz
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [irremote_ac, ir_learn]
+
+logger:
+  level: DEBUG
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "AC-IR Fallback"
+    password: !secret wifi_ap_password
+
+captive_portal:
+
+api:
+  encryption:
+    key: !secret ac_ir_encryption_key
+  # Home Assistant service: esphome.<device>_send_ir_raw
+  # Pass the "raw timings" text sensor value (or any signed-us list) as `code`.
+  actions:
+    - action: send_ir_raw
+      variables:
+        code: string
+      then:
+        - lambda: |-
+            id(ir_learn_hub).send_raw_string(code.str());
+
+ota:
+  - platform: esphome
+
+# ---------------------------------------------------------------------------
+# IRremoteESP8266 learning / decoding (IRrecv + IRsend)
+# Avoid GPIO 26-37 (Flash/PSRAM), 19/20 (USB), 43/44 (UART), 0/3/46 (strapping).
+# ---------------------------------------------------------------------------
+ir_learn:
+  id: ir_learn_hub
+  pin: GPIO8            # IR receiver module data pin (VS1838B / TSOP38238 etc.)
+  tx_pin: GPIO5         # IR LED driver pin used for replay
+  buffer_size: 1024
+  timeout: 50           # ms of silence to end a capture
+  timer: 1              # ESP32 hardware timer index (ignored on Arduino core 3.x)
+  frequency: 38000      # carrier used by replay
+
+text_sensor:
+  - platform: ir_learn
+    ir_learn_id: ir_learn_hub
+    code:
+      name: "红外解码结果 Code"
+      icon: "mdi:remote"
+    raw:
+      name: "红外原始时序 Raw"
+      icon: "mdi:pulse"
+
+button:
+  - platform: ir_learn
+    ir_learn_id: ir_learn_hub
+    learn:
+      name: "红外学习 Learn"
+      icon: "mdi:remote"
+    replay:
+      name: "红外回放 Replay"
+      icon: "mdi:play"
+
+# ---------------------------------------------------------------------------
+# A/C climate entity powered by IRremoteESP8266 IRac
+# Change `protocol` to the protocol reported by your remote (see README).
+# ---------------------------------------------------------------------------
+climate:
+  - platform: irremote_ac
+    id: living_room_ac
+    name: "空调"
+    tx_pin: GPIO4
+    protocol: DAIKIN    # default; can be changed live from Home Assistant
+    model: -1            # -1 = library default; change live from HA too
+    celsius: true
+    debounce: 200ms
+    min_temperature: 16
+    max_temperature: 30
+    # Optional room temperature sensor, enables current_temperature in HA:
+    # sensor: room_temperature
+
+# ---------------------------------------------------------------------------
+# Home Assistant entities: switch brand/model WITHOUT recompiling.
+# The select exposes all 66 A/C protocols of IRremoteESP8266 v2.9.0.
+# ---------------------------------------------------------------------------
+select:
+  - platform: irremote_ac
+    irremote_ac_id: living_room_ac
+    protocol:
+      name: "空调协议 Protocol"
+      icon: "mdi:air-conditioner"
+
+number:
+  - platform: irremote_ac
+    irremote_ac_id: living_room_ac
+    model:
+      name: "空调型号 Model"
+      icon: "mdi:cog"
+      entity_category: config
+      mode: box
+
+# sensor:
+#   - platform: dht
+#     pin: GPIO7
+#     model: DHT22
+#     temperature:
+#       id: room_temperature
+#       name: "室温"
+#     humidity:
+#       name: "湿度"
+#     update_interval: 60s
